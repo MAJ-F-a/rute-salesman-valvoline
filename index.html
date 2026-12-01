@@ -545,18 +545,18 @@ const $app = document.getElementById('app'), $sync = document.getElementById('sy
 let fs = null, db = null, unsub = null;
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
 const esc = s => String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* Putaran minggu berurutan: 1, 2, 3, 4, lalu kembali ke 1. Berganti tiap Senin pukul 00:00.
+   Patokan: Senin 30 November 2026 = awal Minggu 1. */
+const AWAL_MINGGU_1 = Date.UTC(2026, 10, 30);
 function infoHariIni(d = new Date()){
-  /* Minggu 1 dimulai pada hari Senin pertama tiap bulan. Tanggal sebelum Senin pertama ikut bulan sebelumnya. */
-  const firstMon = (y,m) => 1 + ((8 - new Date(y,m,1).getDay()) % 7);
-  let y = d.getFullYear(), m = d.getMonth(), fm = firstMon(y,m);
-  if (d.getDate() < fm) { m--; if (m<0) { m=11; y--; } fm = firstMon(y,m); }
-  const diff = Math.floor((new Date(d.getFullYear(),d.getMonth(),d.getDate()) - new Date(y,m,fm)) / 864e5);
-  const n = Math.floor(diff/7) + 1, hi = (d.getDay()+6) % 7;
-  return {d, n, hari: HARI[hi] || null, bulan: y+'-'+String(m+1).padStart(2,'0'), grup: n>4 ? null : (n%2 ? '1 / 3' : '2 / 4')};
+  const y = d.getFullYear(), m = d.getMonth();
+  const selisih = Math.floor((Date.UTC(y, m, d.getDate()) - AWAL_MINGGU_1) / 864e5);
+  const n = ((Math.floor(selisih/7) % 4) + 4) % 4 + 1, hi = (d.getDay()+6) % 7;
+  return {d, n, hari: HARI[hi] || null, bulan: y+'-'+String(m+1).padStart(2,'0'), grup: n%2 ? '1 / 3' : '2 / 4'};
 }
 function renderTgl(){
   const i = infoHariIni(), tg = new Intl.DateTimeFormat('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(i.d);
-  document.getElementById('tgl').textContent = tg + ' · ' + (i.n>4 ? 'Minggu ke-5, tidak ada jadwal' : 'Minggu ke-'+i.n+' (jadwal '+i.grup+')');
+  document.getElementById('tgl').textContent = tg + ' · ' + 'Minggu ke-'+i.n+' (jadwal '+i.grup+')';
   $app.querySelectorAll('.tile[data-m]').forEach(t => t.classList.toggle('now', t.dataset.m===i.grup && t.dataset.h===i.hari));
   const el = document.getElementById('hi'); if (!el) return;
   const k = i.grup && i.hari && KEC.find(x=>x[1]===i.grup && x[2]===i.hari);
@@ -1713,18 +1713,29 @@ function route(){
 window.addEventListener('hashchange', route);
 route();
 renderTgl();
-let tglTerakhir = hariIniStr();
-setInterval(async () => {
-  renderTgl();
+let tglTerakhir = hariIniStr(), sedangGantiHari = false;
+/* Ganti hari pukul 00:00: jadwal, minggu, dan bulan ikut diperbarui. */
+async function cekGantiHari(){
   const now = hariIniStr();
-  if (now !== tglTerakhir) {
-    tglTerakhir = now;
+  if (now === tglTerakhir || sedangGantiHari) return;
+  renderTgl();
+  /* Kalau salesman sedang mengetik di tabel, tunggu sampai selesai supaya isian tidak masuk ke minggu yang salah. */
+  const mengetik = () => { const ae = document.activeElement; return !!(ae && ae.closest && ae.closest('tbody')); };
+  if (mengetik()) return;
+  sedangGantiHari = true;
+  try {
     await segarkanConfig();
     if (refreshW) refreshW();
-    const ae = document.activeElement;
-    if (!(ae && ae.closest && ae.closest('tbody'))) route();
-  }
-}, 60000);
+    if (mengetik()) return;
+    const lama = infoHariIni(new Date(tglTerakhir+'T12:00:00')), baru = infoHariIni();
+    if (upBln === lama.bulan) upBln = baru.bulan;
+    bulan = baru.bulan; minggu = null;
+    tglTerakhir = now;
+    route(); renderTgl();
+  } finally { sedangGantiHari = false; }
+}
+setInterval(cekGantiHari, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) cekGantiHari(); });
 /* Ambil master & tagihan terbaru dari Firebase (toko tambahan ikut masuk). */
 async function segarkanConfig(){
   if (!fs) return;
