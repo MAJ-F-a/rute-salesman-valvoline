@@ -92,6 +92,7 @@ a.pusat small{font-size:14px;opacity:.85}
 a.pusat:hover,a.pusat:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
 tr.grp td{background:#dbe7fb;font:700 18px "Barlow Condensed",sans-serif;text-align:left;padding:8px 10px;color:var(--navy)}
 .pd table{min-width:640px}
+table.ist{min-width:0}table.ist th,table.ist td{padding:3px 4px;font-size:14px}table.ist .mini{margin:2px}table.ist td.l{min-width:92px}
 .sat{overflow-x:auto;overflow-y:hidden;background:#fff;border-bottom:1px solid var(--soft)}.sat div{height:1px}
 .ov{position:fixed;inset:0;background:#051233b3;display:flex;align-items:center;justify-content:center;padding:16px;z-index:50}
 .ov[hidden]{display:none}
@@ -895,6 +896,109 @@ async function bersihkan(bln, list){
   alert('Data bulan '+bln+' sudah dibersihkan.'); pusatPage();
 }
 
+/* ============ INSENTIF SALESMAN ============ */
+const IS_SALES = ['Salesman Fokus','Salesman Wilayah 1','Salesman Wilayah 2','Salesman Wilayah 3'];
+const IS_JENIS = ['MCO','PCMO'];
+const IS_KAT = ['Retail','Semi Grosir','Grosir'];
+const IS_TARIF = {MCO:{'Retail':20000,'Semi Grosir':30000,'Grosir':40000}, PCMO:{'Retail':30000,'Semi Grosir':40000,'Grosir':50000}};
+const isNilai = x => (IS_TARIF[x.jenis]||{})[x.kat] || 0;
+/* e = daftar insentif per id; tunda = perubahan yang belum sampai ke Firebase (null = dihapus) */
+let INSENTIF = {e:{}, tunda:{}};
+try { const t = JSON.parse(localStorage.getItem('insentif')||'null'); if (t && t.e) INSENTIF = {e:t.e, tunda:t.tunda||{}}; } catch(e){}
+let isSales = IS_SALES[0], isBln = null, isEdit = null, isDraf = {toko:'', jenis:'', kat:''};
+const isCache = () => { try { localStorage.setItem('insentif', JSON.stringify(INSENTIF)); } catch(e){} };
+function isKirim(id, rec){
+  if (!fs) return Promise.resolve(false);
+  const ref = fs.doc(db,'config','insentif');
+  const p = rec ? fs.setDoc(ref, {e:{[id]:rec}}, {merge:true}) : fs.updateDoc(ref, new fs.FieldPath('e', id), fs.deleteField());
+  return p.then(() => { if (INSENTIF.tunda[id]===rec) { delete INSENTIF.tunda[id]; isCache(); } setSync('Tersambung ke Firebase','ok'); return true; })
+    .catch(() => { setSync('Gagal menyimpan insentif ke Firebase','warn'); return false; });
+}
+function isUbah(id, rec){
+  if (rec) INSENTIF.e[id] = rec; else delete INSENTIF.e[id];
+  INSENTIF.tunda[id] = rec; isCache();
+  return isKirim(id, rec);
+}
+async function isMuat(){
+  if (!fs) return;
+  try {
+    const sn = await fs.getDoc(fs.doc(db,'config','insentif'));
+    const e = {...((sn.exists() && sn.data().e) || {})};
+    Object.entries(INSENTIF.tunda).forEach(([id,rec]) => { if (rec) e[id] = rec; else delete e[id]; isKirim(id, rec); });
+    INSENTIF.e = e; isCache();
+  } catch(e){}
+}
+const isDaftar = (bln, sales) => Object.values(INSENTIF.e).filter(x => x.bln===bln && (!sales || x.sales===sales)).sort((a,b) => a.ts-b.ts);
+const isRekap = bln => IS_SALES.map(sl => { const a = isDaftar(bln, sl); return {sales:sl, mco:a.filter(x => x.jenis==='MCO').length, pcmo:a.filter(x => x.jenis==='PCMO').length, total:a.reduce((n,x) => n+isNilai(x), 0)}; });
+async function isUnduh(){
+  try { await loadXL(); } catch(e){ return alert('Library Excel gagal dimuat. Cek koneksi internet.'); }
+  const rk = isRekap(isBln), jml = k => rk.reduce((n,r) => n+r[k], 0);
+  const wb = XL.utils.book_new();
+  const tambah = (nama, rows, lebar) => { const ws = XL.utils.aoa_to_sheet(rows); ws['!cols'] = lebar.map(w => ({wch:w}));
+    Object.keys(ws).forEach(k => { if (k[0]!=='!' && ws[k].t==='n' && ws[k].v>=1000) ws[k].z = '#,##0'; }); XL.utils.book_append_sheet(wb, ws, nama); };
+  tambah('Rekap', [['REKAP INSENTIF SALESMAN', isBln], [], ['Salesman','Jumlah MCO','Jumlah PCMO','Total insentif (Rp)'], ...rk.map(r => [r.sales, r.mco, r.pcmo, r.total]), ['TOTAL', jml('mco'), jml('pcmo'), jml('total')]], [28,14,14,22]);
+  IS_SALES.forEach(sl => { const a = isDaftar(isBln, sl);
+    tambah(sl, [[sl.toUpperCase(), isBln], [], ['No','Nama toko','Keterangan','Kategori','Insentif (Rp)'], ...a.map((x,i) => [i+1, x.toko, x.jenis, x.kat, isNilai(x)]), ['','TOTAL','','', a.reduce((n,x) => n+isNilai(x), 0)]], [6,34,13,14,16]); });
+  XL.writeFile(wb, 'insentif-salesman-'+isBln+'.xlsx');
+}
+async function insentifView(body){
+  if (!isBln) isBln = infoHariIni().bulan;
+  body.innerHTML = '<p class="empty">Memuat data insentif…</p>';
+  await Promise.all([isMuat(), mtMuat()]);
+  if (body.isConnected && pusatTab==='insentif') isGambar(body);
+}
+function isGambar(body){
+  const st = 'width:100%;font:inherit;padding:9px;border:1.5px solid var(--line);border-radius:6px;margin-top:4px;background:#fff';
+  const opsi = (list, val, ph) => '<option value="">'+ph+'</option>'+list.map(v => '<option'+(v===val ? ' selected' : '')+'>'+v+'</option>').join('');
+  const list = isDaftar(isBln, isSales), total = list.reduce((n,x) => n+isNilai(x), 0), rk = isRekap(isBln), jml = k => rk.reduce((n,r) => n+r[k], 0);
+  const namaToko = [...new Set(mtSemua().map(t => String(t.nama||'').toUpperCase()).filter(Boolean))].sort();
+  body.innerHTML = '<p class="sub">Perhitungan insentif per bulan. Pilih salesman, ketik nama toko, pilih keterangan dan kategori; nilai insentif terisi otomatis.</p>' +
+    '<div class="tabs" role="group" aria-label="Salesman">'+IS_SALES.map(sl => '<button type="button" data-is="'+sl+'" aria-pressed="'+(sl===isSales)+'">'+sl+'</button>').join('')+'</div>' +
+    '<div class="bar"><label class="bln" style="margin-left:0">Bulan <input type="month" id="isbln" value="'+isBln+'"></label></div>' +
+    '<form id="isf" style="background:#fff;border:1.5px solid var(--line);border-radius:8px;padding:12px;margin-bottom:14px">' +
+      '<b>'+(isEdit ? 'Edit data' : 'Tambah toko')+' · '+isSales+'</b>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:8px">' +
+        '<label>Nama toko<input id="istoko" list="isdl" autocomplete="off" style="'+st+';text-transform:uppercase" value="'+esc(isDraf.toko)+'" placeholder="Ketik nama toko"></label>' +
+        '<label>Keterangan<select id="isjenis" style="'+st+'">'+opsi(IS_JENIS, isDraf.jenis, 'Pilih MCO / PCMO')+'</select></label>' +
+        '<label>Kategori<select id="iskat" style="'+st+'">'+opsi(IS_KAT, isDraf.kat, 'Pilih kategori')+'</select></label>' +
+      '</div><datalist id="isdl">'+namaToko.map(n => '<option value="'+esc(n)+'">').join('')+'</datalist>' +
+      '<p style="margin:10px 0 0">Insentif: <b id="isnilai" style="font-size:20px"></b></p>' +
+      '<p id="iserr" role="alert" style="color:#b42318;margin:4px 0;min-height:1.2em"></p>' +
+      '<div class="bar" style="margin:0"><button type="submit" class="act pri">'+(isEdit ? 'Simpan perubahan' : '+ Tambah')+'</button>'+(isEdit ? '<button type="button" class="act" id="isbatal">Batal</button>' : '')+'</div>' +
+    '</form>' +
+    '<div class="scroll"><table class="ist"><caption><b>'+isSales+'</b> · '+list.length+' data</caption><thead><tr><th>No.</th><th>Nama toko</th><th>Keterangan</th><th>Insentif</th><th>Aksi</th></tr></thead><tbody>' +
+      (list.length ? list.map((x,i) => '<tr><td>'+(i+1)+'</td><td class="l">'+esc(x.toko)+'</td><td><b>'+esc(x.jenis)+'</b><br>'+esc(x.kat)+'</td><td style="white-space:nowrap">'+rp(isNilai(x))+'</td><td style="white-space:nowrap"><button type="button" class="mini" data-ised="'+esc(x.id)+'">✎ Edit</button><button type="button" class="mini del" data-isdel="'+esc(x.id)+'" aria-label="Hapus">✕</button></td></tr>').join('')
+        : '<tr><td colspan="5" class="empty">Belum ada data bulan ini.</td></tr>') +
+      '<tr><td colspan="3" style="text-align:right"><b>TOTAL '+isSales.toUpperCase()+'</b></td><td style="white-space:nowrap"><b>'+rp(total)+'</b></td><td></td></tr></tbody></table></div>' +
+    '<h3 class="wk">Rekap semua salesman</h3><div class="scroll"><table class="ist"><thead><tr><th>Salesman</th><th>MCO</th><th>PCMO</th><th>Total insentif</th></tr></thead><tbody>' +
+      rk.map(r => '<tr><td class="l">'+r.sales+'</td><td>'+r.mco+'</td><td>'+r.pcmo+'</td><td style="white-space:nowrap">'+rp(r.total)+'</td></tr>').join('') +
+      '<tr><td class="l"><b>TOTAL</b></td><td><b>'+jml('mco')+'</b></td><td><b>'+jml('pcmo')+'</b></td><td style="white-space:nowrap"><b>'+rp(jml('total'))+'</b></td></tr></tbody></table></div>' +
+    '<div class="bar"><button type="button" class="act" id="isxl">⬇ Unduh Excel bulan ini</button></div>' +
+    '<p class="sub">Tarif MCO: Retail 20.000 · Semi Grosir 30.000 · Grosir 40.000.<br>Tarif PCMO: Retail 30.000 · Semi Grosir 40.000 · Grosir 50.000.</p>';
+  const $i = id => body.querySelector('#'+id);
+  const hitung = () => { isDraf = {toko:$i('istoko').value, jenis:$i('isjenis').value, kat:$i('iskat').value}; $i('isnilai').textContent = isDraf.jenis && isDraf.kat ? rp(isNilai(isDraf)) : '-'; };
+  const kosong = () => { isEdit = null; isDraf = {toko:'', jenis:'', kat:''}; };
+  /* Nama yang sama persis dengan Master Toko: kategorinya ikut terisi (masih bisa diganti) */
+  $i('istoko').oninput = () => { const n = $i('istoko').value.trim().toUpperCase(); const k = [...new Set(mtSemua().filter(t => String(t.nama||'').toUpperCase()===n && IS_KAT.includes(t.kat)).map(t => t.kat))]; if (k.length===1) $i('iskat').value = k[0]; hitung(); };
+  $i('isjenis').onchange = hitung; $i('iskat').onchange = hitung; hitung();
+  body.querySelectorAll('[data-is]').forEach(b => b.onclick = () => { isSales = b.dataset.is; kosong(); isGambar(body); });
+  $i('isbln').onchange = () => { if ($i('isbln').value) { isBln = $i('isbln').value; kosong(); isGambar(body); } };
+  if ($i('isbatal')) $i('isbatal').onclick = () => { kosong(); isGambar(body); };
+  $i('isf').onsubmit = ev => {
+    ev.preventDefault(); hitung();
+    const toko = isDraf.toko.replace(/\s+/g,' ').trim().toUpperCase(), {jenis, kat} = isDraf;
+    if (!toko || !jenis || !kat) { $i('iserr').textContent = 'Lengkapi nama toko, keterangan, dan kategori.'; return; }
+    const dobel = isDaftar(isBln).filter(x => x.id!==isEdit && x.toko===toko && x.jenis===jenis);
+    if (dobel.length && !confirm(toko+' ('+jenis+') sudah tercatat bulan ini pada: '+dobel.map(x => x.sales).join(', ')+'.\n\nTetap simpan (insentif dihitung lagi)?')) return;
+    const lama = isEdit && INSENTIF.e[isEdit], id = lama ? isEdit : Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+    isUbah(id, {id, bln:isBln, sales:isSales, toko, jenis, kat, ts:lama ? lama.ts : Date.now()});
+    kosong(); isGambar(body); body.querySelector('#istoko').focus();
+  };
+  body.querySelectorAll('[data-ised]').forEach(b => b.onclick = () => { const x = INSENTIF.e[b.dataset.ised]; if (!x) return; isEdit = x.id; isDraf = {toko:x.toko, jenis:x.jenis, kat:x.kat}; isGambar(body); body.querySelector('#isf').scrollIntoView({block:'center'}); });
+  body.querySelectorAll('[data-isdel]').forEach(b => b.onclick = () => { const x = INSENTIF.e[b.dataset.isdel]; if (!x || !confirm('Hapus '+x.toko+' ('+x.jenis+', '+x.kat+', '+rp(isNilai(x))+')?')) return; if (isEdit===x.id) kosong(); isUbah(x.id, null); isGambar(body); });
+  $i('isxl').onclick = isUnduh;
+}
+
 /* ============ BACKUP & PEMULIHAN ============ */
 async function kumpulBackup(){
   const out = {app:'rute-salesman-valvoline', versi:2, waktu:new Date().toISOString(), master:TOKO, tagihan:TAGIHAN, mtoko:MTOKO, uploads:[], rute:{}};
@@ -909,6 +1013,7 @@ async function kumpulBackup(){
     out.uploads = Object.values(lsUp());
     for (let i=0;i<localStorage.length;i++){ const k = localStorage.key(i); if (k && k.startsWith('rute:')) { const o = lsGet(k.slice(5)); if (Object.keys(o).length) out.rute[k.slice(5)] = o; } }
   }
+  await isMuat(); out.insentif = INSENTIF.e;
   out.uploads.sort(cmpUp);
   return out;
 }
@@ -933,6 +1038,7 @@ async function pulihBackup(file){
   if (b.tagihan) setTagihan(b.tagihan);
   if (b.mtoko) { MTOKO = mtNorm(b.mtoko); await mtSimpan(); }
   const jobs = [];
+  Object.entries(b.insentif||{}).forEach(([id,rec]) => jobs.push(isUbah(id, rec)));
   (b.uploads||[]).forEach(u => jobs.push(saveUpload(u)));
   Object.entries(b.rute||{}).forEach(([kid,d]) => { try { localStorage.setItem(lsKey(kid), JSON.stringify(d)); } catch(e){} if (fs) jobs.push(fs.setDoc(fs.doc(db,'rute',kid), {d}).catch(()=>false)); });
   await Promise.allSettled(jobs);
@@ -942,7 +1048,7 @@ function backupView(body){
   let last = ''; try { last = localStorage.getItem('lastBackup')||''; } catch(e){}
   const hari = last ? Math.floor((Date.now()-new Date(last))/864e5) : null;
   const info = !last ? 'Perangkat ini belum pernah mengunduh backup.' : 'Backup terakhir dari perangkat ini: '+fmtTgl(last.slice(0,10))+' ('+(hari===0?'hari ini':hari+' hari lalu')+').';
-  body.innerHTML = '<p class="sub">Backup menyimpan <b>semua data</b> ke satu file: Data Master, Master Toko (Retail, Semi Grosir, Grosir beserta izinnya), status Ada tagihan / Tidak ada tagihan, wilayah toko SLK, seluruh upload salesman (semua bulan), dan semua isian tabel (Padang dan wilayah lain). Simpan file ini di tempat aman (Google Drive, flashdisk, atau kirim ke email sendiri) supaya data tetap ada walaupun Firebase bermasalah. Disarankan unduh <b>seminggu sekali</b> dan sebelum Bersihkan data bulan ini.</p>' +
+  body.innerHTML = '<p class="sub">Backup menyimpan <b>semua data</b> ke satu file: Data Master, Master Toko (Retail, Semi Grosir, Grosir beserta izinnya), status Ada tagihan / Tidak ada tagihan, wilayah toko SLK, seluruh upload salesman (semua bulan), semua isian tabel (Padang dan wilayah lain), dan data Insentif Salesman. Simpan file ini di tempat aman (Google Drive, flashdisk, atau kirim ke email sendiri) supaya data tetap ada walaupun Firebase bermasalah. Disarankan unduh <b>seminggu sekali</b> dan sebelum Bersihkan data bulan ini.</p>' +
     '<p class="sub" id="bkinfo" style="'+(!last||hari>7?'color:#b42318;font-weight:600':'')+'">'+esc(info)+(last&&hari>7?' Sudah lebih dari seminggu, sebaiknya unduh lagi.':'')+'</p>' +
     '<div class="bar"><button class="act pri" id="bkdl">⬇ Unduh backup semua data</button><button class="act" id="bkup">⬆ Pulihkan dari file backup</button><input type="file" id="bkf" accept=".json,application/json" hidden></div>' +
     '<p class="sub">Pulihkan meminta password. Data Master, Master Toko, dan status tagihan diganti sesuai isi file; upload salesman dan isian tabel yang sudah ada tidak dihapus (hanya yang ID-nya sama yang ditimpa).</p>';
@@ -1087,12 +1193,12 @@ async function hapusDataToko(semua){
 }
 function pusatPage(){
   $app.innerHTML = '<a class="back" href="#">‹ Semua wilayah</a><h2>Pusat Data</h2><div class="bar"><button type="button" class="act red" id="hpall">🗑 Hapus semua</button><button type="button" class="act red" id="hpkec">🗑 Hapus kecuali tagihan</button></div><div class="tabs">' +
-    '<button data-pt="master" aria-pressed="'+(pusatTab==='master')+'">Data Master</button><button data-pt="upload" aria-pressed="'+(pusatTab==='upload')+'">Upload Salesman</button><button data-pt="wilayah" aria-pressed="'+(pusatTab==='wilayah')+'">Toko Wilayah</button><button data-pt="backup" aria-pressed="'+(pusatTab==='backup')+'">Backup</button></div><div id="pbody"></div>';
+    '<button data-pt="master" aria-pressed="'+(pusatTab==='master')+'">Data Master</button><button data-pt="upload" aria-pressed="'+(pusatTab==='upload')+'">Upload Salesman</button><button data-pt="wilayah" aria-pressed="'+(pusatTab==='wilayah')+'">Toko Wilayah</button><button data-pt="insentif" aria-pressed="'+(pusatTab==='insentif')+'">Insentif Salesman</button><button data-pt="backup" aria-pressed="'+(pusatTab==='backup')+'">Backup</button></div><div id="pbody"></div>';
   $app.querySelectorAll('[data-pt]').forEach(b => b.onclick = () => { pusatTab = b.dataset.pt; pusatPage(); });
   document.getElementById('hpall').onclick = () => hapusDataToko(true);
   document.getElementById('hpkec').onclick = () => hapusDataToko(false);
   const body = document.getElementById('pbody');
-  pusatTab==='master' ? masterView(body) : pusatTab==='wilayah' ? wilayahView(body) : pusatTab==='upload' ? uploadView(body) : backupView(body);
+  pusatTab==='master' ? masterView(body) : pusatTab==='wilayah' ? wilayahView(body) : pusatTab==='upload' ? uploadView(body) : pusatTab==='insentif' ? insentifView(body) : backupView(body);
 }
 function nextVisits(hari, grup, n=2){
   const out = [], d = new Date(); d.setHours(12,0,0,0);
